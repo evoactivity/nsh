@@ -123,6 +123,17 @@ pub trait NativeComponent {
     /// right after the component is made.
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>);
 
+    /// Child `index` of the element comes: puts `child` in a view of the
+    /// component's and returns `true`, for a component that shows its
+    /// children itself (the panes of a split view). NSH sizes the child as
+    /// the element lays it out, at the top left of the view it is put in,
+    /// and takes it out again. By default it declines, and the child shows
+    /// behind the component's view, where the element lays it out.
+    fn insert_child(&mut self, child: &NSView, index: usize) -> bool {
+        let _ = (child, index);
+        false
+    }
+
     /// JS called `ref.command(name, args)`.
     fn command(&mut self, name: &str, args: &JsonValue) {
         let _ = (name, args);
@@ -882,6 +893,38 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
         .hosts
         .borrow_mut()
         .insert(view.id(), Host::Component(Some(made)));
+    // Its children can come first.
+    for child in view.child_views() {
+        child.unparent();
+        if !adopt(surface, view, &child, None) {
+            child.insert_before(view, None);
+        }
+    }
+}
+
+/// Gives `child` to the component of `parent`, below `before`. `false` if it
+/// shows no children itself, or is not made yet ([`component`] asks again).
+pub(crate) fn adopt(
+    surface: &Rc<Surface>,
+    parent: &NshView,
+    child: &NshView,
+    before: Option<&NshView>,
+) -> bool {
+    let kids = parent.adopted_children();
+    let index = before
+        .and_then(|before| kids.iter().position(|kid| kid == before))
+        .unwrap_or(kids.len());
+    let Some(mut component) = take_component(surface, parent.id()) else {
+        return false;
+    };
+    child.adopt(parent, index);
+    let taken = component.insert_child(child.ns(), index);
+    put_component(surface, parent.id(), component);
+    match taken {
+        true => child.place(),
+        false => child.unparent(),
+    }
+    taken
 }
 
 /// `ComponentProps`.

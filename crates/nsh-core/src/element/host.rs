@@ -264,6 +264,9 @@ impl ParentElement for Overlay {}
 impl ParentElement for ShaderView {}
 impl ParentElement for GpuView {}
 impl ParentElement for Scroll {}
+/// A component that places views itself shows its children in views of its
+/// own (`NativeComponent::insert_child` on macOS).
+impl ParentElement for NativeView {}
 impl ParentElement for NavStack {}
 impl ParentElement for NavPage {}
 impl ParentElement for Dialog {}

@@ -349,6 +349,7 @@ impl Kind {
                 | Kind::Overlay
                 | Kind::Shader
                 | Kind::GpuView
+                | Kind::Native
         )
     }
 

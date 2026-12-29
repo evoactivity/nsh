@@ -597,6 +597,9 @@ struct CanvasLayers {
 /// Bookkeeping for views that host layer-only leaf children (#2066).
 #[derive(Default)]
 struct LeafChildren {
+    /// Those that the view's native component shows in views of its own, in
+    /// order ([`NshView::adopt`]). They are no leaves.
+    adopted: Vec<Retained<ViewObj>>,
     /// Its children that are leaves. A view has either these or child
     /// views, never both, so the layer order is the child order. Between
     /// reads it may hold `gone` leaves that left it and be out of that
@@ -684,6 +687,11 @@ pub(crate) struct Ivars {
     leaf_of: Cell<usize>,
     /// Leaf-child bookkeeping, allocated only for views that host leaves.
     leaf_kids: RefCell<Option<Box<LeafChildren>>>,
+    /// Whether its parent's native component shows it in a view of its own
+    /// ([`NshView::adopt`]): AppKit says where it is.
+    adopted: Cell<bool>,
+    /// Whether such a child is in it ([`NshView::constrain_frames`]).
+    constrained: Cell<bool>,
     /// The view whose [`LeafChildren::leaves`] list it (0: none; its address), and
     /// that view: it stays listed there after it leaves until the list is
     /// compacted.
@@ -742,6 +750,8 @@ impl Ivars {
             layer_shifted: Cell::new(false),
             leaf_of: Cell::new(0),
             leaf_kids: RefCell::new(None),
+            adopted: Cell::new(false),
+            constrained: Cell::new(false),
             listed_in: Cell::new(0),
             listed_by: RefCell::new(None),
             cell_box: RefCell::new(None),
@@ -777,6 +787,8 @@ impl Ivars {
             layer_shifted,
             leaf_of,
             leaf_kids,
+            adopted,
+            constrained,
             listed_in,
             listed_by,
             cell_box,
@@ -808,6 +820,8 @@ impl Ivars {
         self.layer_shifted.replace(layer_shifted.into_inner());
         self.leaf_of.replace(leaf_of.into_inner());
         self.leaf_kids.replace(leaf_kids.into_inner());
+        self.adopted.replace(adopted.into_inner());
+        self.constrained.replace(constrained.into_inner());
         self.listed_in.replace(listed_in.into_inner());
         self.listed_by.replace(listed_by.into_inner());
         self.cell_box.replace(cell_box.into_inner());
@@ -4750,6 +4764,10 @@ impl NshView {
             x = w - x - f.size.width.0;
         }
         let y = f.origin.y.0 + s.shift.1;
+        // It fills the view that its parent's component gave it.
+        if self.ivars().adopted.get() {
+            return ns_rect(0.0, 0.0, f.size.width.0, f.size.height.0);
+        }
         ns_rect(x, y, f.size.width.0, f.size.height.0)
     }
 
@@ -4822,6 +4840,57 @@ impl NshView {
         } else {
             self.ns().frame().origin
         }
+    }
+
+    /// Where it is in its parent's coordinates: [`NshView::layer_origin`],
+    /// or for a child that a native component placed, where AppKit has it.
+    pub(crate) fn origin_in_parent(&self) -> NSPoint {
+        match self.parent_view().filter(|_| self.ivars().adopted.get()) {
+            Some(parent) => parent
+                .ns()
+                .convertPoint_fromView(NSPoint::new(0.0, 0.0), Some(self.ns())),
+            None => self.layer_origin(),
+        }
+    }
+
+    /// The children its native component placed, bottom to top.
+    pub(crate) fn adopted_children(&self) -> Vec<NshView> {
+        let kids = self.ivars().leaf_kids.borrow();
+        kids.as_deref().map_or_else(Vec::new, |kids| {
+            kids.adopted.iter().cloned().map(NshView).collect()
+        })
+    }
+
+    /// Gives it and the views around it their frames as constraints: AppKit
+    /// ignores the widths of a split view in a view without.
+    fn constrain_frames(&self) {
+        let mut next = Some(self.clone());
+        while let Some(view) = next {
+            view.ivars().constrained.set(true);
+            view.ns().setTranslatesAutoresizingMaskIntoConstraints(true);
+            next = view.parent_view();
+        }
+    }
+
+    /// Makes it child `index` of `parent`, whose native component puts it
+    /// in a view of its own with `place`. The parent's box still lays it out.
+    pub(crate) fn adopt(&self, parent: &NshView, index: usize) {
+        self.ensure_backed();
+        self.ivars().adopted.set(true);
+        *self.ivars().parent.borrow_mut() = Some(objc2::rc::Weak::from_retained(&parent.0));
+        self.ivars().parent_id.set(Some(parent.id()));
+        parent
+            .ivars()
+            .leaf_kids
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .adopted
+            .insert(index, self.0.clone());
+        self.constrain_frames();
+        parent.track_inputs(self.state().input_count, true);
+        parent.track_scrolls(self.ivars().scrolls.get(), true);
+        parent.adjust_waiting(self.ivars().waiting.get(), true);
+        crate::sight::moved();
     }
 
     /// Updates its content layers when the view's box changed size.
@@ -5066,6 +5135,10 @@ impl NshView {
 
     /// Its child views, bottom to top: its leaves, when it has them.
     pub(crate) fn child_views(&self) -> Vec<NshView> {
+        let adopted = self.adopted_children();
+        if !adopted.is_empty() {
+            return adopted;
+        }
         if let Some(all) = self.mixed_children() {
             return all;
         }
@@ -5205,6 +5278,9 @@ impl NshView {
             ));
         *self.ivars().parent.borrow_mut() = Some(objc2::rc::Weak::from_retained(&parent.0));
         self.ivars().parent_id.set(Some(parent.id()));
+        if self.ivars().constrained.get() {
+            self.constrain_frames();
+        }
         let container = parent.container();
         match Self::stacked_under(parent, &container, before) {
             Some(above) => container.addSubview_positioned_relativeTo(
@@ -5958,6 +6034,14 @@ impl NshView {
         if self.state().input_count != 0 {
             crate::text_input::left(self);
         }
+        if self.ivars().adopted.take()
+            && let Some(parent) = self.parent_view()
+        {
+            let mut kids = parent.ivars().leaf_kids.borrow_mut();
+            if let Some(kids) = kids.as_deref_mut() {
+                kids.adopted.retain(|kid| !std::ptr::eq(&**kid, &*self.0));
+            }
+        }
         self.ivars().parent.borrow_mut().take();
         self.ivars().parent_id.set(None);
         self.ns().removeFromSuperview();
@@ -6274,7 +6358,9 @@ impl NshView {
     /// Its placed frame as a [`crate::sight::Span`], read from the cached
     /// [`Ivars::ns_frame`] for child views and from AppKit for top-level views.
     pub(crate) fn sight_frame(&self) -> crate::sight::Span {
-        let rect = if self.ivars().layer_shifted.get() {
+        let rect = if self.ivars().adopted.get() {
+            NSRect::new(self.origin_in_parent(), self.ns().frame().size)
+        } else if self.ivars().layer_shifted.get() {
             // Shown where its layer is (`shift_layer`).
             self.placed_rect()
         } else if self.ivars().parent_id.get().is_some() {
@@ -6377,7 +6463,7 @@ impl NshView {
 /// Row-vector matrix mapping `child`'s coordinates into `parent`'s under
 /// live scroll offsets, zoom, sticky layer shifts and `child`'s transform.
 fn child_to_parent(parent: &NshView, child: &NshView) -> Matrix {
-    let origin = child.layer_origin();
+    let origin = child.origin_in_parent();
     let in_container = parent.container_view().is_some_and(|c| {
         child.is_leaf_layer() || unsafe { child.ns().superview() }.as_deref() == Some(&*c)
     });

@@ -1364,7 +1364,7 @@ pub(crate) fn tab_out(surface: &Surface, from: &NSView, backward: bool) -> bool 
     tab_walk(surface, from, backward, true)
 }
 
-/// [`tab`]; with `leave`, no view inside `from` is a stop.
+/// [`tab`]; with `leave`, no control of `from`'s own is a stop.
 fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bool {
     let Some(window) = from.window() else {
         return false;
@@ -1419,7 +1419,7 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
             && crate::view::is_descendant(&next, &scope)
             && !from.isDescendantOf(&next)
             && !start.isDescendantOf(&next)
-            && !(leave && next.isDescendantOf(from))
+            && !(leave && is_own_control(&next, from))
         {
             let direction = if backward {
                 nsh_core::FocusDirection::Backward
@@ -1431,6 +1431,22 @@ fn tab_walk(surface: &Surface, from: &NSView, backward: bool, leave: bool) -> bo
             });
         }
         at = next;
+    }
+    false
+}
+
+/// Whether `view` is inside `component` and is not in a child of the element
+/// that it shows ([`crate::native::NativeComponent::insert_child`]).
+fn is_own_control(view: &NSView, component: &NSView) -> bool {
+    let mut next = Some(Retained::from(view));
+    while let Some(at) = next {
+        if &*at == component {
+            return true;
+        }
+        if NshView::from_ns(&at).is_some() {
+            return false;
+        }
+        next = crate::view::superview(&at);
     }
     false
 }

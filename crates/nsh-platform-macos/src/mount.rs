@@ -644,7 +644,11 @@ impl Mounter {
                     }
                     child.unparent();
                 }
-                child.insert_before(parent, before);
+                if parent.kind() != ViewKind::Native
+                    || !crate::native::adopt(surface, parent, child, before)
+                {
+                    child.insert_before(parent, before);
+                }
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
