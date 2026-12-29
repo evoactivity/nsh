@@ -112,6 +112,14 @@ fn supersede(queued: &mut VecDeque<Message>, rasters: &crate::text::Rasters) {
     }
 }
 
+/// What the main thread waits for ([`Surface::await_engine`]).
+enum Awaited {
+    /// The layout of a root at a size.
+    Layout(NodeId, Size<Points>),
+    /// What an event changes; true once it is applied.
+    Event(Arc<AtomicBool>),
+}
+
 /// How long the main thread waits for the layout at a new window size
 /// (a frame at 60 Hz): see the module doc.
 const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_millis(16);
@@ -139,7 +147,7 @@ thread_local! {
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The surface with `key`, if it still exists.
-fn find(key: u64) -> Option<Rc<Surface>> {
+pub(crate) fn find(key: u64) -> Option<Rc<Surface>> {
     SURFACES.with(|s| s.borrow().get(&key).and_then(Weak::upgrade))
 }
 
@@ -496,6 +504,10 @@ pub(crate) struct Surface {
     /// The engine missed the deadline of a resize ([`RESIZE_WAIT`]): later
     /// resizes do not wait until it reports one done.
     resize_late: Cell<bool>,
+    /// The last event whose changes missed their deadline
+    /// ([`Surface::await_event`]): later ones do not wait until the engine
+    /// has handled it.
+    event_missed: RefCell<Option<Arc<AtomicBool>>>,
     /// The move count ([`crate::sight::moves`]) the last revisit started
     /// at: frames revisit only when it moved ([`Surface::tick`]).
     revisited: Cell<u64>,
@@ -651,6 +663,7 @@ impl Surface {
             drain_after_apply: Cell::new(false),
             keeper: Cell::new(None),
             resize_late: Cell::new(false),
+            event_missed: RefCell::new(None),
             revisited: Cell::new(0),
             inputs_lifted: Cell::new(true),
             values_written: Cell::new(false),
@@ -986,6 +999,16 @@ impl Surface {
     /// batches are being applied or the windows are borrowed: a resize
     /// from there would apply batches inside them.
     pub(crate) fn await_layout(self: &Rc<Self>, id: NodeId, size: Size<Points>) {
+        self.await_engine(&Awaited::Layout(id, size));
+    }
+
+    /// Waits as [`Surface::await_layout`] does for what an event changes:
+    /// `handled` turns true after the batch of the turn that handled it.
+    pub(crate) fn await_event(self: &Rc<Self>, handled: Arc<AtomicBool>) {
+        self.await_engine(&Awaited::Event(handled));
+    }
+
+    fn await_engine(self: &Rc<Self>, awaited: &Awaited) {
         if self.mounter.try_borrow_mut().is_err() || self.windows.try_borrow_mut().is_err() {
             return;
         }
@@ -999,7 +1022,15 @@ impl Surface {
         // the last step is applied now: in AppKit's animated resizes the
         // main queue does not drain, and a missed deadline left the content
         // at that step's size until the animation ended (#4353).
-        let late = self.resize_late.get();
+        let late = match awaited {
+            Awaited::Layout(..) => self.resize_late.get(),
+            Awaited::Event(_) => {
+                let missed = self.event_missed.borrow();
+                missed
+                    .as_ref()
+                    .is_some_and(|handled| !handled.load(Ordering::Acquire))
+            }
+        };
         let deadline = Instant::now() + RESIZE_WAIT;
         let monitor = self.perf.borrow().clone();
         let mut applied = false;
@@ -1024,13 +1055,23 @@ impl Surface {
                     let Some(message) = message else {
                         break;
                     };
-                    done = matches!(message, Message::Resized(i, s) if i == id && s == size);
+                    let laid_out = matches!((&message, awaited),
+                        (Message::Resized(i, s), Awaited::Layout(id, size)) if i == id && s == size);
                     applied |= self.handle(message, monitor.as_deref());
+                    done = match awaited {
+                        Awaited::Layout(..) => laid_out,
+                        Awaited::Event(handled) => handled.load(Ordering::Acquire),
+                    };
                 }
                 // Only the layout at this size catches the engine up: one
                 // of an earlier step, applied above, does not.
                 if !done {
-                    self.resize_late.set(true);
+                    match awaited {
+                        Awaited::Layout(..) => self.resize_late.set(true),
+                        Awaited::Event(handled) => {
+                            *self.event_missed.borrow_mut() = Some(handled.clone());
+                        }
+                    }
                 }
                 // The new size changes what can be seen even when the
                 // layout at it sends nothing (a static tree in a root that

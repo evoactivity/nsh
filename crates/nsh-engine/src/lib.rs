@@ -2188,6 +2188,8 @@ const MAX_FLUSH_ROUNDS: usize = 64;
 
 enum Message {
     TrayMenu(u32, Box<dyn FnOnce() + Send>),
+    /// [`EngineControl::dispatch_event_then`].
+    EventThen(Box<Message>, Box<dyn FnOnce() + Send>),
     Event(NodeId, EventKind, EventPayload, Option<Arc<MenuLifetime>>),
     Scroll(NodeId, Point<Points>, u32),
     KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
@@ -2482,6 +2484,22 @@ impl EngineControl {
     /// Delivers an input event (and its data) to a node.
     pub fn dispatch_event(&self, id: NodeId, event: EventKind, payload: EventPayload) {
         self.enqueue_event(id, event, payload, None);
+    }
+
+    /// [`Self::dispatch_event`], then runs `done` on the main thread, after
+    /// the mount batch of the turn that handled the event: for a platform
+    /// that waits for what the event changes. Not when the engine is gone.
+    pub fn dispatch_event_then(
+        &self,
+        id: NodeId,
+        event: EventKind,
+        payload: EventPayload,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let event = Message::Event(id, event, payload, None);
+        let _ = self
+            .tx
+            .send(Message::EventThen(Box::new(event), Box::new(done)));
     }
 
     /// Deliver the tray hook as a menu event, then let the platform show
@@ -6790,6 +6808,11 @@ fn handle<M: TextEngine>(
             let event = Message::Event(nsh_core::ROOT_ID, EventKind::Menu, payload, None);
             let running = handle(script, state, event);
             state.core.queue_main_thread_task(ready);
+            return running;
+        }
+        Message::EventThen(event, done) => {
+            let running = handle(script, state, *event);
+            state.core.queue_main_thread_task(done);
             return running;
         }
         Message::Event(id, event, mut payload, _lifetime) => {

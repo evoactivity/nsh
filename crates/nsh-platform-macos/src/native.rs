@@ -50,7 +50,10 @@ use std::{
     ffi::CStr,
     ptr::NonNull,
     rc::{Rc, Weak},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use block2::RcBlock;
@@ -200,6 +203,31 @@ impl ComponentContext {
                 data,
             },
         );
+    }
+
+    /// [`Self::emit`], then waits for what the handler changes and applies
+    /// it before it returns, as when the window's size changes: for a size
+    /// that AppKit gave a view with a child in it, whose content would show
+    /// a frame late. Waits a frame at most, and only on the main thread;
+    /// elsewhere, and while changes of the app are being applied, it just
+    /// emits.
+    pub fn emit_and_wait(&self, name: &str, data: JsonValue) {
+        let surface = MainThreadMarker::new().and_then(|_| crate::surface::find(self.surface));
+        let Some(surface) = surface else {
+            return self.emit(name, data);
+        };
+        let handled = Arc::new(AtomicBool::new(false));
+        let done = handled.clone();
+        self.control.dispatch_event_then(
+            self.id,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+            move || done.store(true, Ordering::Release),
+        );
+        surface.await_event(handled);
     }
 
     /// The component's own size (points): used where its style leaves a
