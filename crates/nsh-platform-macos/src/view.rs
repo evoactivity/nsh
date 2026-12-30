@@ -1329,11 +1329,17 @@ define_class!(
             // because AppKit calls this during display cycles (`_resetDragMargins`),
             // where `input::enter` or `window::blocked`'s beep must not run, while
             // views in a window under a modal dialog still refuse first responder.
+            //
+            // A click on something that takes no keys leaves the focus where it
+            // is, as in AppKit: the root does not take it from a view in it.
             let view = NshView(self.retain());
             (self.is_window_root() || crate::input::is_key_stop(&view))
                 && self
                     .root_surface(Self::unblocked_content_surface)
-                    .is_some_and(|s| !(crate::text_input::editing(&s) && clicking(self.mtm())))
+                    .is_some_and(|s| {
+                        !(clicking(self.mtm())
+                            && (crate::text_input::editing(&s) || self.has_focus_inside()))
+                    })
         }
 
         #[unsafe(method(becomeFirstResponder))]
@@ -2691,6 +2697,16 @@ impl ViewObj {
             );
             surface.measure(drag, || crate::input::event(&surface, event));
         }
+    }
+
+    /// Whether a view inside the root has the keyboard focus.
+    fn has_focus_inside(&self) -> bool {
+        self.is_window_root()
+            && self
+                .window()
+                .and_then(|window| window.firstResponder())
+                .and_then(|responder| responder.downcast::<NSView>().ok())
+                .is_some_and(|view| *view != **self && view.isDescendantOf(self))
     }
 
     /// Mouse moves, enters and exits over the root (hover, cursors).
