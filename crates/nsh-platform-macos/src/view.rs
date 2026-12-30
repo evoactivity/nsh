@@ -3758,6 +3758,7 @@ impl NshView {
             || ivars.ns_hidden.get()
             // Written on its `NSView` with nobody asking.
             || self.state().access().is_some_and(|a| a.test_id.is_some())
+            || self.state().props().native_tooltip.is_some()
             || self.ns().subviews().count() != 0
             // A client was given its attributes, or itself.
             || crate::access::asked()

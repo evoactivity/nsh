@@ -6168,6 +6168,31 @@ mod tests {
         }
     }
 
+    #[component]
+    fn Tooltips() -> impl IntoElement {
+        let text = signal("Share");
+        view()
+            .child(
+                view()
+                    .test_id("share")
+                    .size(px(20.0))
+                    .native_tooltip(move || text.get())
+                    .on_press(move || text.set("Shared")),
+            )
+            .child(view().test_id("other").size(px(20.0)))
+    }
+
+    #[test]
+    fn a_view_tells_what_the_tooltip_of_the_system_says() {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Tooltips>())).unwrap();
+        app.first_render().unwrap();
+        let read = |app: &Headless, id| app.screen().native_tooltip(id).unwrap();
+        assert_eq!(read(&app, "id:share").as_deref(), Some("Share"));
+        assert_eq!(read(&app, "id:other"), None);
+        app.press("id:share").unwrap();
+        assert_eq!(read(&app, "id:share").as_deref(), Some("Shared"));
+    }
+
     #[test]
     fn a_content_inset_is_room_to_scroll_into() {
         let start = |os| {
