@@ -1019,6 +1019,17 @@ impl Mounter {
                 }
                 crate::input::props_changed(surface, view, old);
                 crate::access::props_changed(view);
+                // A component may only know its children by their names,
+                // which come after them.
+                if old.native_id != props.native_id
+                    && let Some(parent) = view.parent_view()
+                    && parent.kind() == ViewKind::Native
+                {
+                    view.unparent();
+                    if !crate::native::adopt(surface, &parent, view, None) {
+                        view.insert_before(&parent, None);
+                    }
+                }
             }
             MountItem::LayoutAnimation(a) => self.layout_animation = Some(*a),
             MountItem::Input { id, config } => {

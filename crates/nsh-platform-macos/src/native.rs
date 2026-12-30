@@ -137,6 +137,13 @@ pub trait NativeComponent {
         false
     }
 
+    /// [`Self::insert_child`] with the child's `nativeID`, for a component
+    /// whose children come and go: it knows by that which one this is.
+    fn insert_named_child(&mut self, child: &NSView, index: usize, name: Option<&str>) -> bool {
+        let _ = name;
+        self.insert_child(child, index)
+    }
+
     /// JS called `ref.command(name, args)`.
     fn command(&mut self, name: &str, args: &JsonValue) {
         let _ = (name, args);
@@ -946,7 +953,8 @@ pub(crate) fn adopt(
         return false;
     };
     child.adopt(parent, index);
-    let taken = component.insert_child(child.ns(), index);
+    let name = child.state().props().native_id.clone();
+    let taken = component.insert_named_child(child.ns(), index, name.as_deref());
     put_component(surface, parent.id(), component);
     match taken {
         true => child.place(),
