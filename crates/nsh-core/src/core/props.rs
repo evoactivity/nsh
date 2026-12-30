@@ -2124,6 +2124,13 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::VIEW_PROPS;
                 }
             }
+            Prop::NativeTooltip(value) => {
+                let props = node.props.get_or_insert_default();
+                if props.native_tooltip != value {
+                    props.native_tooltip = value;
+                    flags |= dirty::VIEW_PROPS;
+                }
+            }
             Prop::WindowControl(value) => {
                 let props = node.props.get_or_insert_default();
                 if props.window_control != value {

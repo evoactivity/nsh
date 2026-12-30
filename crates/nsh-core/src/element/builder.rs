@@ -2789,6 +2789,18 @@ pub trait Interactive: Element {
         self
     }
 
+    /// Text the system shows in a tooltip of its own while the pointer
+    /// rests on the view, where it does in the system's controls: for an
+    /// app whose views are beside those (a toolbar of AppKit's). Only macOS
+    /// shows it; [`Self::tooltip`] shows an element on every desktop.
+    /// Screen readers get [`Accessible::label`] and [`Accessible::hint`].
+    fn native_tooltip(mut self, text: impl IntoReactive<SharedString>) -> Self {
+        super::host::bind_prop(self.node(), text, |text: SharedString| {
+            Prop::NativeTooltip(Some(text.to_arc()))
+        });
+        self
+    }
+
     /// Makes the view one of the system's window buttons in a title bar the
     /// app draws (TS: `desktop={{ windowControl }}`): the platform hit-tests
     /// it as that button (the snap layouts over a maximize button on

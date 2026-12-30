@@ -4496,6 +4496,11 @@ pub enum Prop {
     /// a draggable view stay clickable without it.
     #[prop(desktop = "windowDrag")]
     WindowDrag(Option<bool>),
+    /// `nativeTooltip` (desktops): text the system shows in a tooltip of its
+    /// own while the pointer rests on the view, as its toolbars and buttons
+    /// do. macOS has it; `tooltip` shows an element of the app's anywhere.
+    #[prop(desktop = "nativeTooltip")]
+    NativeTooltip(Option<Arc<str>>),
     /// `windowControl` (desktops): the view of a title bar the app draws
     /// acts as one of the system's window buttons (minimize, maximize,
     /// close): the platform hit-tests it as that button and carries out its

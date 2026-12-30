@@ -353,6 +353,8 @@ struct View {
     /// A shown overlay's place in the Tab order
     /// ([`nsh_core::ViewProps::tab_after`]).
     tab_after: Option<NodeId>,
+    /// What the system's tooltip says (`native_tooltip`).
+    native_tooltip: Option<Arc<str>>,
     /// The keys it captures for itself and what it holds (`capture_keys`):
     /// a press one of them matches is the platform's, so it types nothing
     /// and runs no default.
@@ -954,6 +956,7 @@ impl Screen {
                 let view = self.nodes.entry(*id).or_default();
                 view.test_id = props.test_id.clone();
                 view.label = props.accessibility.label.clone();
+                view.native_tooltip = props.native_tooltip.clone();
                 view.role = props.accessibility.role;
                 view.disabled = props.accessibility.state.disabled;
                 view.focusable = props.focusable;
@@ -1438,6 +1441,14 @@ impl Screen {
             .and_then(|text| text.span_at(start))
             .map(|span| span.style)
             .ok_or_else(|| crate::failure::not_found("span", selector))
+    }
+
+    /// What the system's tooltip of the view `selector` names says
+    /// (`native_tooltip`), `None` when it has none. An error when no view
+    /// matches, or several do.
+    pub fn native_tooltip(&self, selector: &str) -> Result<Option<Arc<str>>, String> {
+        let view = self.nodes.get(&self.id(selector)?);
+        Ok(view.and_then(|view| view.native_tooltip.clone()))
     }
 
     /// The style of the view `selector` names: its `backgroundColor` (when

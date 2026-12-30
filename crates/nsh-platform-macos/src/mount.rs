@@ -1012,6 +1012,11 @@ impl Mounter {
                     self.selection_dirty.set(true);
                 }
                 view.settle_leaf();
+                if old.native_tooltip != props.native_tooltip {
+                    let text = props.native_tooltip.as_deref();
+                    let text = text.map(objc2_foundation::NSString::from_str);
+                    view.ns().setToolTip(text.as_deref());
+                }
                 crate::input::props_changed(surface, view, old);
                 crate::access::props_changed(view);
             }
