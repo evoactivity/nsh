@@ -4424,23 +4424,30 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
             continue;
         }
         let bounds = rect_in(&view);
-        let (base, p, lims, dims) = {
+        let (base, p, lims, dims, bar) = {
             let state = view.state();
             let Some(s) = &state.scroll else { continue };
+            let bar = s.behavior.scrollbar_inset.map(|v| v.0.max(0.0));
             let base = match s.live.phase {
                 Phase::Animate { to, .. } => to,
                 Phase::Coast { x, y, .. } => Offset::new(x.target(), y.target()),
                 _ => pos(s),
             };
             let dims = Offset::new(viewport(&state, true), viewport(&state, false));
-            (base, pos(s), limits(&state), dims)
+            (base, pos(s), limits(&state), dims, bar)
         };
         // Along both axes: the limits keep a view where it does not move.
         let reveal = |start: f64, len: f64, moved: f32, horizontal: bool| {
             // Pending animations count from where they are headed.
             let start = start as f32 - moved - (base.along(horizontal) - p.along(horizontal));
+            // What keeps clear of the bars over the content is what can be seen.
+            let (before, after) = match horizontal {
+                true => (bar.left, bar.right),
+                false => (bar.top, bar.bottom),
+            };
+            let start = start - before;
             let end = Points(start + len as f32);
-            let dim = Points(dims.along(horizontal));
+            let dim = Points((dims.along(horizontal) - before - after).max(0.0));
             base.along(horizontal) + reveal_focus_delta(Points(start), end, dim).0
         };
         let (o, size) = (bounds.origin, bounds.size);
