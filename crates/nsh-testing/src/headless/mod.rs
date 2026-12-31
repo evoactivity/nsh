@@ -1202,6 +1202,24 @@ impl Headless {
         self.done()
     }
 
+    /// The step `sizeChild(<selector>, <name>, <w>, <h>)`: the native
+    /// component the view `selector` names shows its child with the
+    /// `nativeID` `name` in a view of this size, as its platform view does,
+    /// which the child fills; then waits until the app is quiet.
+    pub fn size_component_child(
+        &mut self,
+        selector: &str,
+        name: &str,
+        size: Size<Points>,
+    ) -> Result<(), String> {
+        let (width, height) = (size.width, size.height);
+        self.step(format!("sizeChild({selector}, {name}, {width}, {height})"));
+        let child = self.screen.component_child(selector, name)?;
+        let control = self.engine.control();
+        control.set_root_size(child, size, Default::default());
+        self.done()
+    }
+
     /// The step `nativeEvent(<selector>, <name>)`: the registered native
     /// component the view `selector` names emits its event `name` with
     /// `data`, as its platform view does (`onNativeEvent`); then waits
@@ -4044,6 +4062,59 @@ mod tests {
             .child(text("the guide").test_id("guide").underline())
             .child(" or ")
             .child(text("this").test_id("marked").bg(rgb(0xfde68a)))
+    }
+
+    #[component]
+    fn Panes() -> impl IntoElement {
+        let is_wide = signal(false);
+        nsh_core::element::native("test.panes")
+            .test_id("panes")
+            .size(px(300.0))
+            .child(
+                view()
+                    .native_id("left")
+                    .test_id("left")
+                    .style_with(move |s| s.w(px(if is_wide.get() { 90.0 } else { 40.0 })))
+                    .h(px(30.0))
+                    .m(px(5.0))
+                    .child(
+                        view()
+                            .test_id("in-left")
+                            .size_full()
+                            .on_press(move || is_wide.set(true)),
+                    ),
+            )
+            .child(view().native_id("right").test_id("right").h(px(20.0)))
+    }
+
+    #[test]
+    fn a_child_fills_the_view_that_its_component_shows_it_in() {
+        let mut app = Headless::start(EngineConfig::new(crate::windowed_root::<Panes>())).unwrap();
+        app.first_render().unwrap();
+        let read = |app: &Headless, id: &str| {
+            let bounds = app.screen().layout(id).unwrap().unwrap().bounds;
+            let (origin, size) = (bounds.origin, bounds.size);
+            [origin.x.0, origin.y.0, size.width.0, size.height.0]
+        };
+        // It has the size of its style until it is in one.
+        assert_eq!(read(&app, "id:left")[2], 40.0);
+        let fill = |app: &mut Headless, width: f32| {
+            let size = Size::new(Points(width), Points(80.0));
+            app.size_component_child("id:panes", "left", size).unwrap();
+        };
+        fill(&mut app, 120.0);
+        for id in ["id:left", "id:in-left"] {
+            assert_eq!(read(&app, id), [0.0, 0.0, 120.0, 80.0]);
+        }
+        // The other one is not in a view of its own.
+        assert_eq!(read(&app, "id:right")[3], 20.0);
+        // Another style of the app does not change that.
+        app.press("id:in-left").unwrap();
+        assert_eq!(read(&app, "id:left"), [0.0, 0.0, 120.0, 80.0]);
+        fill(&mut app, 60.0);
+        assert_eq!(read(&app, "id:in-left"), [0.0, 0.0, 60.0, 80.0]);
+        let unknown = app.size_component_child("id:panes", "middle", Size::default());
+        assert!(unknown.unwrap_err().contains("middle"));
     }
 
     #[test]

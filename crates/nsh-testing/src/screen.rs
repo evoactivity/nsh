@@ -417,6 +417,8 @@ struct ScreenHeader {
 #[derive(Debug, Default)]
 struct View {
     kind: Option<ViewKind>,
+    /// Its `nativeID`.
+    native_id: Option<Arc<str>>,
     parent: Option<NodeId>,
     events: EventMask,
     test_id: Option<Arc<str>>,
@@ -1064,6 +1066,7 @@ impl Screen {
             MountItem::ViewProps { id, props } => {
                 let view = self.nodes.entry(*id).or_default();
                 view.test_id = props.test_id.clone();
+                view.native_id = props.native_id.clone();
                 view.label = props.accessibility.label.clone();
                 view.role = props.accessibility.role;
                 view.disabled = props.accessibility.state.disabled;
@@ -1668,6 +1671,23 @@ impl Screen {
                 "`{selector}` is not a native component: name the view of a `native()` element"
             ))
         }
+    }
+
+    /// The child with the `nativeID` `name` of the native component that
+    /// `selector` names.
+    pub(crate) fn component_child(&self, selector: &str, name: &str) -> Result<NodeId, String> {
+        let component = self
+            .native_view(selector)?
+            .ok_or_else(|| format!("no view matches `{selector}`"))?;
+        let children = self.children.get(&component).into_iter().flatten();
+        let named = |id: &&NodeId| {
+            let view = self.nodes.get(id);
+            view.is_some_and(|view| view.native_id.as_deref() == Some(name))
+        };
+        children
+            .copied()
+            .find(|id| named(&id))
+            .ok_or_else(|| format!("`{selector}` has no child with the nativeID `{name}`"))
     }
 
     /// Where layout placed the view `selector` names: its bounds in the

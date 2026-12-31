@@ -381,7 +381,8 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// The platform presents root `id` (a modal) at `size`, with `insets`
-    /// of it covered by system UI.
+    /// of it covered by system UI. A child that a native component shows in
+    /// a view of its own fills that view: `size` is the view's.
     pub fn set_root_size(&mut self, id: NodeId, size: Size<Points>, insets: EdgeInsets) {
         let Ok(key) = self.key(id) else { return };
         if let Some(root) = self.nodes[key as usize].root.as_mut()
@@ -391,6 +392,23 @@ impl<M: TextEngine> Core<M> {
             root.insets = insets;
             self.needs_layout = true;
         }
+        if self.shown_by_component(key) && self.nodes[key as usize].rare().fills != Some(size) {
+            let node = &mut self.nodes[key as usize];
+            if node.rare().base_layout.is_none()
+                && let Some(layout) = node.layout
+            {
+                let style = self.layout.style(layout).clone();
+                node.rare_mut().base_layout = Some(Box::new(style));
+            }
+            node.rare_mut().fills = Some(size);
+            self.sync_layout_style(key);
+        }
+    }
+
+    /// Whether `key` is a child of a native component's element.
+    pub(super) fn shown_by_component(&self, key: Key) -> bool {
+        let parent = self.nodes[key as usize].parent;
+        parent != NO_KEY && self.nodes[parent as usize].kind == Kind::Native
     }
 
     /// The platform measured where the content of screen `id` starts below

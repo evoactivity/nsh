@@ -2434,6 +2434,10 @@ fn pick_in_node(view: &NshView, p: (f32, f32)) -> Option<Hit> {
         if !view.leaf_children().is_empty() {
             return pick_children(view, p).or_else(own);
         }
+        let adopted = view.adopted_children();
+        if !adopted.is_empty() {
+            return pick_adopted(view, &adopted, p).or_else(own);
+        }
         // Hosted views and children in their AppKit order, topmost first:
         // hosted views are usually above the children, but not always (a
         // modal is above the image of one leaving, which the root hosts).
@@ -2454,6 +2458,33 @@ fn pick_in_node(view: &NshView, p: (f32, f32)) -> Option<Hit> {
         }
     }
     own()
+}
+
+/// As [`pick_in_node`], for a view whose component shows its children in
+/// views of its own. AppKit says which it is, so what the component has
+/// between and over them (dividers, scroll bars) gets its events.
+fn pick_adopted(view: &NshView, children: &[NshView], p: (f32, f32)) -> Option<Hit> {
+    let at = objc2_foundation::NSPoint::new(p.0.into(), p.1.into());
+    let hosted: Vec<_> = view
+        .state()
+        .natives()
+        .iter()
+        .map(|n| n.view.clone())
+        .collect();
+    for sub in hosted.into_iter().rev() {
+        // SAFETY: a hosted view's superview, on the main thread.
+        let holder = unsafe { sub.superview() };
+        // `hitTest:` takes a point in the superview's coordinates.
+        let q = view.ns().convertPoint_toView(at, holder.as_deref());
+        let Some(hit) = sub.hitTest(q) else {
+            continue;
+        };
+        return match children.iter().find(|child| hit.isDescendantOf(child.ns())) {
+            Some(child) => into_child(child, p).and_then(|cp| pick_in(child, cp)),
+            None => native_hit(view, &sub, p),
+        };
+    }
+    None
 }
 
 /// The innermost view at `p` (`view`'s coordinates) among the children in
@@ -2543,7 +2574,7 @@ fn into_container(view: &NshView, p: (f32, f32)) -> (f32, f32) {
 /// `child`'s: its live layer origin (including any uncommitted sticky shift)
 /// and its transform, inverted.
 fn into_child(child: &NshView, p: (f32, f32)) -> Option<(f32, f32)> {
-    let origin = child.layer_origin();
+    let origin = child.origin_in_parent();
     let d = (p.0 - origin.x as f32, p.1 - origin.y as f32);
     match child.state().transform() {
         Some(m) => unproject(&m, d),

@@ -43,8 +43,8 @@ use std::{
 };
 
 use nsh_core::{
-    Bounds, EventMask, Matrix, NodeId, PointerEvents, Points, ROOT_ID, ViewKind, ViewProps,
-    ViewStyle,
+    Bounds, EdgeInsets, EventMask, Matrix, NodeId, PointerEvents, Points, ROOT_ID, ViewKind,
+    ViewProps, ViewStyle,
     animation::AnimValues,
     desktop::MenuRole,
     geometry::{Point, Size, point},
@@ -64,8 +64,8 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSAttributedStringKey, NSObject, NSObjectProtocol, NSPoint,
-    NSRange, NSRect, NSSize, NSString,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotification, NSNotificationCenter,
+    NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 use objc2_quartz_core::{CALayer, CALayerDelegate, CATransform3D, kCAGravityBottomLeft};
 use rustc_hash::FxHashMap;
@@ -713,6 +713,13 @@ struct CanvasLayers {
 /// Bookkeeping for views that host layer-only leaf children (#2066).
 #[derive(Default)]
 struct LeafChildren {
+    /// The children of a native component's view, in the order of its
+    /// element, those it shows in views of its own ([`NshView::adopt`]) and
+    /// those it left. They are no leaves.
+    of_component: Vec<Retained<ViewObj>>,
+    /// For such a child itself: its surface, and the size of the view it is
+    /// in that the core has ([`NshView::fill_superview`]).
+    filling: Option<(u64, NSSize)>,
     /// Its children that are leaves. A view has either these or child
     /// views, never both, so the layer order is the child order. Between
     /// reads it may hold `gone` leaves that left it and be out of that
@@ -800,6 +807,11 @@ pub(crate) struct Ivars {
     leaf_of: Cell<usize>,
     /// Leaf-child bookkeeping, allocated only for views that host leaves.
     leaf_kids: RefCell<Option<Box<LeafChildren>>>,
+    /// Whether its parent's native component shows it in a view of its own
+    /// ([`NshView::adopt`]): AppKit says where it is.
+    adopted: Cell<bool>,
+    /// Whether such a child is in it ([`NshView::constrain_frames`]).
+    constrained: Cell<bool>,
     /// The view whose [`LeafChildren::leaves`] list it (0: none; its address), and
     /// that view: it stays listed there after it leaves until the list is
     /// compacted.
@@ -931,6 +943,8 @@ impl Ivars {
             layer_shifted: Cell::new(false),
             leaf_of: Cell::new(0),
             leaf_kids: RefCell::new(None),
+            adopted: Cell::new(false),
+            constrained: Cell::new(false),
             listed_in: Cell::new(0),
             listed_by: RefCell::new(None),
             cell_box: RefCell::new(None),
@@ -966,6 +980,8 @@ impl Ivars {
             layer_shifted,
             leaf_of,
             leaf_kids,
+            adopted,
+            constrained,
             listed_in,
             listed_by,
             cell_box,
@@ -997,6 +1013,8 @@ impl Ivars {
         self.layer_shifted.replace(layer_shifted.into_inner());
         self.leaf_of.replace(leaf_of.into_inner());
         self.leaf_kids.replace(leaf_kids.into_inner());
+        self.adopted.replace(adopted.into_inner());
+        self.constrained.replace(constrained.into_inner());
         self.listed_in.replace(listed_in.into_inner());
         self.listed_by.replace(listed_by.into_inner());
         self.cell_box.replace(cell_box.into_inner());
@@ -2557,6 +2575,14 @@ define_class!(
             // Its place in a transformed ancestor may have changed even
             // when its own transform did not.
             NshView(self.retain()).sharpen();
+            if self.ivars().adopted.get() {
+                NshView(self.retain()).follow_superview();
+            }
+        }
+
+        #[unsafe(method(superviewResized:))]
+        fn superview_resized(&self, _notification: &NSNotification) {
+            NshView(self.retain()).fill_superview();
         }
 
         #[unsafe(method(viewDidMoveToWindow))]
@@ -5339,6 +5365,10 @@ impl NshView {
             x = w - x - f.size.width.0;
         }
         let y = f.origin.y.0 + s.shift.1;
+        // It fills the view that its parent's component gave it.
+        if self.ivars().adopted.get() {
+            return ns_rect(0.0, 0.0, f.size.width.0, f.size.height.0);
+        }
         ns_rect(x, y, f.size.width.0, f.size.height.0)
     }
 
@@ -5461,6 +5491,131 @@ impl NshView {
         } else {
             self.view_frame().origin
         }
+    }
+
+    /// Where it is in its parent's coordinates: [`NshView::layer_origin`],
+    /// or for a child that a native component placed, where AppKit has it.
+    pub(crate) fn origin_in_parent(&self) -> NSPoint {
+        match self.parent_view().filter(|_| self.ivars().adopted.get()) {
+            Some(parent) => parent
+                .ns()
+                .convertPoint_fromView(NSPoint::new(0.0, 0.0), Some(self.ns())),
+            None => self.layer_origin(),
+        }
+    }
+
+    /// The children of a native component's view, bottom to top.
+    pub(crate) fn component_children(&self) -> Vec<NshView> {
+        let kids = self.ivars().leaf_kids.borrow();
+        kids.as_deref().map_or_else(Vec::new, |kids| {
+            kids.of_component.iter().cloned().map(NshView).collect()
+        })
+    }
+
+    /// Those of [`NshView::component_children`] that the component placed.
+    pub(crate) fn adopted_children(&self) -> Vec<NshView> {
+        let mut kids = self.component_children();
+        kids.retain(NshView::is_adopted);
+        kids
+    }
+
+    /// Whether its parent's native component shows it in a view of its own.
+    pub(crate) fn is_adopted(&self) -> bool {
+        self.ivars().adopted.get()
+    }
+
+    /// Lists it as child `index` of `parent`, a native component's view.
+    pub(crate) fn list_in_component(&self, parent: &NshView, index: usize) {
+        let mut kids = parent.ivars().leaf_kids.borrow_mut();
+        let kids = &mut kids.get_or_insert_with(Box::default).of_component;
+        kids.insert(index.min(kids.len()), self.0.clone());
+    }
+
+    /// Gives it and the views around it their frames as constraints: AppKit
+    /// ignores the widths of a split view in a view without.
+    fn constrain_frames(&self) {
+        let mut next = Some(self.clone());
+        while let Some(view) = next {
+            view.ivars().constrained.set(true);
+            view.ns().setTranslatesAutoresizingMaskIntoConstraints(true);
+            next = view.parent_view();
+        }
+    }
+
+    /// Makes it a child of `parent`, whose native component is about to put
+    /// it in a view of its own. The parent's box still lays it out.
+    pub(crate) fn adopt(&self, surface: &Surface, parent: &NshView) {
+        self.ensure_backed();
+        self.ivars().adopted.set(true);
+        let untold = NSSize::new(-1.0, -1.0);
+        self.set_filling(Some((surface.key(), untold)));
+        self.enter(parent);
+        self.constrain_frames();
+        parent.track_inputs(self.state().input_count, true);
+        parent.track_scrolls(self, true);
+        parent.adjust_waiting(self.ivars().waiting.get(), true);
+        crate::sight::moved();
+    }
+
+    /// The component put it in a view: it fills that from now on, and follows
+    /// its size.
+    fn follow_superview(&self) {
+        self.stop_following();
+        let Some(around) = superview(self.ns()) else {
+            return;
+        };
+        around.setPostsFrameChangedNotifications(true);
+        // SAFETY: the view answers the selector (`superviewResized:`); a
+        // selector-based observer goes away with it.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self.ns(),
+                sel!(superviewResized:),
+                Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                Some(&around),
+            );
+        }
+        self.fill_superview();
+    }
+
+    fn set_filling(&self, filling: Option<(u64, NSSize)>) {
+        let mut kids = self.ivars().leaf_kids.borrow_mut();
+        kids.get_or_insert_with(Box::default).filling = filling;
+    }
+
+    fn stop_following(&self) {
+        // SAFETY: it only takes away what `follow_superview` added.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver_name_object(
+                self.ns(),
+                Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                None,
+            );
+        }
+    }
+
+    /// Has the core lay it out at the size of the view it is in, which is
+    /// applied before this returns, as for a window's root
+    /// ([`Surface::await_layout`]).
+    fn fill_superview(&self) {
+        let filling = self
+            .ivars()
+            .leaf_kids
+            .borrow()
+            .as_deref()
+            .and_then(|kids| kids.filling);
+        let (Some((key, told)), Some(around)) = (filling, superview(self.ns())) else {
+            return;
+        };
+        let size = around.bounds().size;
+        let Some(surface) = Surface::with_key(key).filter(|_| size != told) else {
+            return;
+        };
+        self.set_filling(Some((key, size)));
+        let size = Size::new(Points(size.width as f32), Points(size.height as f32));
+        let id = self.id();
+        surface.control(|c| c.set_root_size(id, size, EdgeInsets::default()));
+        surface.await_layout(id, size);
     }
 
     /// Updates its content layers when the view's box changed size.
@@ -5781,6 +5936,9 @@ impl NshView {
 
     /// Its child views, bottom to top: its leaves, when it has them.
     pub(crate) fn child_views(&self) -> Vec<NshView> {
+        if self.kind() == ViewKind::Native {
+            return self.component_children();
+        }
         if let Some(all) = self.mixed_children() {
             return all;
         }
@@ -5892,7 +6050,7 @@ impl NshView {
     /// raises (zIndex) the panel it focused would lose it (#3244). Whether
     /// it did: otherwise the caller takes it out and inserts it again.
     pub(crate) fn restack_focused(&self, parent: &NshView, before: Option<&NshView>) -> bool {
-        if self.is_leaf_layer() || parent.is_leaf_layer() {
+        if self.is_leaf_layer() || parent.is_leaf_layer() || parent.kind() == ViewKind::Native {
             return false;
         }
         let container = parent.container();
@@ -5925,6 +6083,9 @@ impl NshView {
                 ViewKind::Native | ViewKind::WebView | ViewKind::Video
             ));
         self.enter(parent);
+        if self.ivars().constrained.get() {
+            self.constrain_frames();
+        }
         let container = parent.container();
         match Self::stacked_under(parent, &container, before) {
             Some(above) => container.addSubview_positioned_relativeTo(
@@ -6680,6 +6841,9 @@ impl NshView {
                 return false;
             }
         } else if self.parent_view().as_ref() == Some(parent)
+            || self
+                .parent_view()
+                .is_some_and(|p| p.kind() == ViewKind::Native)
             || self.state().input_count == 0
                 // One that could go in the new parent as a leaf leaves the
                 // view hierarchy.
@@ -6756,6 +6920,17 @@ impl NshView {
         }
         if self.state().input_count != 0 {
             crate::text_input::left(self);
+        }
+        if self.ivars().adopted.replace(false) {
+            self.stop_following();
+            self.set_filling(None);
+        }
+        if let Some(parent) = self.parent_view()
+            && parent.kind() == ViewKind::Native
+            && let Some(kids) = parent.ivars().leaf_kids.borrow_mut().as_deref_mut()
+        {
+            kids.of_component
+                .retain(|kid| !std::ptr::eq::<ViewObj>(&**kid, &*self.0));
         }
         self.ivars().parent.borrow_mut().take();
         self.ivars().left_parent();
@@ -7087,7 +7262,9 @@ impl NshView {
     /// Its placed frame as a [`crate::sight::Span`], read from the cached
     /// [`Ivars::ns_frame`] for child views and from AppKit for top-level views.
     pub(crate) fn sight_frame(&self) -> crate::sight::Span {
-        let rect = if self.ivars().layer_shifted.get() {
+        let rect = if self.ivars().adopted.get() {
+            NSRect::new(self.origin_in_parent(), self.ns().frame().size)
+        } else if self.ivars().layer_shifted.get() {
             // Shown where its layer is (`shift_layer`).
             self.placed_rect()
         } else if self.parent_id().is_some() {
@@ -7198,6 +7375,13 @@ pub(crate) fn child_place(
     rest: bool,
 ) -> Result<Matrix, (f32, f32)> {
     let (f, shift, own) = child.state().placed(rest);
+    if child.ivars().adopted.get() {
+        let origin = child.origin_in_parent();
+        return match own {
+            Some(own) => Ok(own.mul(&translation(origin.x, origin.y, 0.0))),
+            None => Err((origin.x as f32, origin.y as f32)),
+        };
+    }
     let mut x = f.origin.x.0 + shift.0;
     let ((mut ox, mut oy), mut z) = ((0.0, 0.0), 1.0);
     let p = parent.state();

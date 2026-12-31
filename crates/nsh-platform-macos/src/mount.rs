@@ -928,7 +928,11 @@ impl Mounter {
                     }
                     child.unparent();
                 }
-                child.insert_before(parent, before);
+                if parent.kind() == ViewKind::Native {
+                    crate::native::insert_child(surface, parent, child, before);
+                } else {
+                    child.insert_before(parent, before);
+                }
                 crate::links::host();
                 bars_moved(surface, child);
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
@@ -1384,6 +1388,14 @@ impl Mounter {
                 view.settle_leaf();
                 crate::input::props_changed(surface, view, old);
                 crate::access::props_changed(view);
+                // A component may only know its children by their names,
+                // which come after them.
+                if old.native_id != props.native_id
+                    && let Some(parent) = view.parent_view()
+                    && parent.kind() == ViewKind::Native
+                {
+                    crate::native::place_again(surface, &parent, view);
+                }
             }
             MountItem::LayoutAnimation(a) => self.layout_animation = Some(*a),
             MountItem::Input { id, config } => {

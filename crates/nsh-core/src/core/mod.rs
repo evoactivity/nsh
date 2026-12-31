@@ -439,6 +439,7 @@ impl Kind {
                 | Kind::Overlay
                 | Kind::Shader
                 | Kind::GpuView
+                | Kind::Native
         )
     }
 
@@ -1246,6 +1247,9 @@ struct Rare {
     /// and views made overlays by `position: fixed`; for a span, which has
     /// no layout node, what a layout node takes when it is a block again.
     base_layout: Option<Box<taffy::Style>>,
+    /// The size of the view a native component shows it in, which it fills
+    /// ([`Core::set_root_size`]).
+    fills: Option<Size<Points>>,
     /// Children whose [`Node::stack_rank`] is not `(0, false)` (explicit
     /// `zIndex`, `position: sticky`, or a built-in scroll bar). Usually tiny,
     /// so rank-0 appends stay O(1) even beside ranked siblings.
@@ -1316,6 +1320,7 @@ impl Default for Rare {
             selection_margins: (Points::ZERO, Points::ZERO),
             paragraph: Paragraph::default(),
             base_layout: None,
+            fills: None,
             ranked_children: Vec::new(),
             ranked_ordered: true,
         }

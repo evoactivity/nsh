@@ -31,6 +31,8 @@ mod clamped_scroll;
 #[cfg(target_os = "macos")]
 mod closed_popup_coords;
 #[cfg(target_os = "macos")]
+mod component_children;
+#[cfg(target_os = "macos")]
 mod component_focus;
 #[cfg(target_os = "macos")]
 mod cut_text;
@@ -501,6 +503,8 @@ fn main() {
                 input_tab_stops::run();
             } else if std::env::var_os("NSH_LINK_TAB_STOPS_CHECK_ONLY").is_some() {
                 link_tab_stops::run();
+            } else if std::env::var_os("NSH_COMPONENT_CHILDREN_CHECK_ONLY").is_some() {
+                component_children::run();
             } else if std::env::var_os("NSH_COMPONENT_FOCUS_CHECK_ONLY").is_some() {
                 component_focus::run();
             } else if std::env::var_os("NSH_NATIVE_LAYOUT_CHECK_ONLY").is_some() {
@@ -750,6 +754,7 @@ fn main() {
                 input_tab_stops::run();
                 link_tab_stops::run();
                 component_focus::run();
+                component_children::run();
                 mount::native_layout();
                 disabled_region_tab::run();
                 raised_input_tab::run();

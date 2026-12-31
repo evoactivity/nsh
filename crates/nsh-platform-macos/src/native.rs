@@ -129,6 +129,23 @@ pub trait NativeComponent {
     /// right after the component is made.
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>);
 
+    /// Child `index` of the element comes: puts `child` in a view of the
+    /// component's and returns `true`, for a component that shows its
+    /// children itself (the panes of a split view). The child fills the
+    /// view it is put in and follows its size, and NSH takes it out again. By default it declines, and the child shows
+    /// behind the component's view, where the element lays it out.
+    fn insert_child(&mut self, child: &NSView, index: usize) -> bool {
+        let _ = (child, index);
+        false
+    }
+
+    /// [`Self::insert_child`] with the child's `nativeID`, for a component
+    /// whose children come and go: it knows by that which one this is.
+    fn insert_named_child(&mut self, child: &NSView, index: usize, name: Option<&str>) -> bool {
+        let _ = name;
+        self.insert_child(child, index)
+    }
+
     /// JS called `ref.command(name, args)`.
     fn command(&mut self, name: &str, args: &JsonValue) {
         let _ = (name, args);
@@ -1078,6 +1095,51 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
         .hosts
         .borrow_mut()
         .insert(view.id(), Host::Component(Some(made)));
+    // Its children can come first.
+    for child in view.component_children() {
+        place_again(surface, view, &child);
+    }
+}
+
+/// Puts `child` in the view of `parent`, a native component's, below
+/// `before`: the component is asked to show it in a view of its own
+/// ([`NativeComponent::insert_child`]), else it goes behind the component's
+/// view.
+pub(crate) fn insert_child(
+    surface: &Rc<Surface>,
+    parent: &NshView,
+    child: &NshView,
+    before: Option<&NshView>,
+) {
+    let kids = parent.component_children();
+    let index = before
+        .and_then(|before| kids.iter().position(|kid| kid == before))
+        .unwrap_or(kids.len());
+    if let Some(mut component) = take_component(surface, parent.id()) {
+        child.adopt(surface, parent);
+        let name = child.state().props().native_id.clone();
+        let taken = component.insert_named_child(child.ns(), index, name.as_deref());
+        put_component(surface, parent.id(), component);
+        if taken {
+            child.list_in_component(parent, index);
+            child.place();
+            return;
+        }
+        child.unparent();
+    }
+    let above = kids[index..].iter().find(|kid| !kid.is_adopted());
+    child.insert_before(parent, above);
+    child.list_in_component(parent, index);
+}
+
+/// Asks the component of `parent` for a place for `child` again, which is
+/// there already: once the component is made, and when the child's name
+/// comes or changes.
+pub(crate) fn place_again(surface: &Rc<Surface>, parent: &NshView, child: &NshView) {
+    let kids = parent.component_children();
+    let next = kids.iter().skip_while(|kid| *kid != child).nth(1);
+    child.unparent();
+    insert_child(surface, parent, child, next);
 }
 
 /// `ComponentProps`.

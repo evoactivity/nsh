@@ -75,6 +75,22 @@ impl<M: TextEngine> Core<M> {
         if node.fixed_view {
             style.position = Position::Fixed;
         }
+        if let Some(size) = node.rare().fills
+            && self.shown_by_component(key)
+        {
+            let unset: taffy::Style = taffy::Style::default();
+            style.position = Position::Absolute;
+            style.inset = unset.inset;
+            style.inset.left = taffy::LengthPercentageAuto::length(0.0);
+            style.inset.top = style.inset.left;
+            style.margin = unset.margin;
+            style.min_size = unset.min_size;
+            style.max_size = unset.max_size;
+            style.size = taffy::Size {
+                width: taffy::Dimension::length(size.width.0),
+                height: taffy::Dimension::length(size.height.0),
+            };
+        }
         if self.layout.set_style(layout, style) {
             self.needs_layout = true;
             self.selected_texts_changed(key);
@@ -449,7 +465,7 @@ impl<M: TextEngine> Core<M> {
                 None => *slot = Some(Box::new(layout.into_owned())),
             }
         }
-        if node.kind.derives_layout() || node.fixed_view {
+        if node.kind.derives_layout() || node.fixed_view || node.rare().fills.is_some() {
             keep_base(&mut node.rare_mut().base_layout, layout);
             self.sync_layout_style(key);
         } else if let Some(l) = node.layout {
