@@ -571,6 +571,9 @@ pub struct ViewProps {
     /// `windowDrag` (desktops): pressing the view drags the window; `None`
     /// leaves it to the views around it.
     pub window_drag: Option<bool>,
+    /// `nativeTooltip` (desktops): what the system's own tooltip says while
+    /// the pointer rests on the view.
+    pub native_tooltip: Option<Arc<str>>,
     /// `windowControl` (desktops): the system window button the view acts
     /// as.
     pub window_control: Option<crate::desktop::WindowControl>,
